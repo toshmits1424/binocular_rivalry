@@ -33,11 +33,10 @@ code{background:#2c333f;border-radius:4px;padding:2px 5px}
 <div class="panel">
   <h2>刺激パラメータ</h2>
   <div class="grid">
-    <div class="control"><label for="diameter">円形刺激の直径：<output id="diameterVal">8</output>°</label><input id="diameter" type="range" min="3" max="16" step="1" value="8"></div>
-    <div class="control"><label for="frequency">空間周波数：<output id="frequencyVal">2</output> cycles/degree</label><input id="frequency" type="range" min="0.5" max="5" step="0.5" value="2"></div>
-    <div class="control"><label for="contrast">Michelsonコントラスト：<output id="contrastVal">80</output>%</label><input id="contrast" type="range" min="20" max="100" step="10" value="80"></div>
-    <div class="control"><label for="duration">試行時間：<output id="durationVal">60</output> 秒</label><input id="duration" type="range" min="15" max="180" step="15" value="60"></div>
+    <fieldset id="left-params"><legend>左眼 ＋45°</legend></fieldset>
+    <fieldset id="right-params"><legend>右眼 −45°</legend></fieldset>
   </div>
+  <div class="control"><label for="duration">試行時間（左右共通）：<output id="durationVal">60</output> 秒</label><input id="duration" type="range" min="15" max="180" step="15" value="60"></div>
 </div>
 <div class="panel">
   <div class="control" style="margin-bottom:14px">
@@ -59,21 +58,40 @@ code{background:#2c333f;border-radius:4px;padding:2px 5px}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const settings = () => ({ diameter: Number($('diameter').value), frequency: Number($('frequency').value), contrast: Number($('contrast').value)/100, duration: Number($('duration').value) });
+const eyeSettings = eye => ({
+  diameter: Number($(`${eye}-diameter`).value),
+  frequency: Number($(`${eye}-frequency`).value),
+  contrast: Number($(`${eye}-contrast`).value)/100,
+});
+const settings = () => ({left:eyeSettings('left'), right:eyeSettings('right'), duration:Number($('duration').value)});
 const status = message => { $('status').textContent = message; };
 const records = [];
 const eyeOrientation = {left: 1, right: -1};
 let trial = null;
 let xrSession = null;
-for (const key of ['diameter','frequency','contrast','duration']) {
-  $(key).addEventListener('input', () => { $(key+'Val').textContent = $(key).value; drawPreview(); });
+const stimulusControls = [
+  ['diameter', '円形刺激の直径', '°', 3, 16, 1, 8],
+  ['frequency', '空間周波数', ' cycles/degree', 0.5, 5, 0.5, 2],
+  ['contrast', 'Michelsonコントラスト', '%', 0, 100, 10, 80],
+];
+for (const eye of Object.keys(eyeOrientation)) {
+  for (const [key, label, unit, min, max, step, value] of stimulusControls) {
+    const id = `${eye}-${key}`;
+    $(`${eye}-params`).insertAdjacentHTML('beforeend', `
+      <div class="control">
+        <label for="${id}">${label}：<output id="${id}Val" for="${id}">${value}</output>${unit}</label>
+        <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}">
+      </div>`);
+    $(id).addEventListener('input', () => { $(id+'Val').textContent = $(id).value; drawPreview(); });
+  }
 }
+$('duration').addEventListener('input', () => { $('durationVal').textContent = $('duration').value; });
 function drawPreview() {
   const canvas = $('preview'), ctx = canvas.getContext('2d');
-  const {diameter,frequency,contrast} = settings();
   ctx.fillStyle='#282e36'; ctx.fillRect(0,0,canvas.width,canvas.height);
   for(const [i, eye] of ['left','right'].entries()) {
-    const cx = 162 + i*316, cy=142, rad=100;
+    const {diameter,frequency,contrast} = eyeSettings(eye);
+    const cx = 162 + i*316, cy=142, rad=diameter*6.25;
     ctx.fillStyle='#cbd5e1';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText(i===0?'LEFT EYE':'RIGHT EYE',cx,24);
     ctx.save();ctx.beginPath();ctx.arc(cx,cy,rad,0,2*Math.PI);ctx.clip();
     // Canvas Y increases downward, while WebGL Y increases upward.
@@ -147,9 +165,10 @@ function setupGL(gl){
 function csvEscape(value){return '"'+String(value).replace(/"/g,'""')+'"';}
 function exportCsv(){
   if(!trial)return;
-  const header=['time_s','dominant_pattern','controller','diameter_deg','frequency_cpd','contrast','duration_s','trial_started_utc'];
+  const header=['time_s','dominant_pattern','controller','left_diameter_deg','left_frequency_cpd','left_contrast','right_diameter_deg','right_frequency_cpd','right_contrast','duration_s','trial_started_utc'];
   const rows=[header.join(',')];
-  for(const r of records)rows.push([r.time.toFixed(3),r.pattern,r.hand,trial.params.diameter,trial.params.frequency,trial.params.contrast,trial.params.duration,trial.iso].map(csvEscape).join(','));
+  const {left,right,duration}=trial.params;
+  for(const r of records)rows.push([r.time.toFixed(3),r.pattern,r.hand,left.diameter,left.frequency,left.contrast,right.diameter,right.frequency,right.contrast,duration,trial.iso].map(csvEscape).join(','));
   const csv='\ufeff'+rows.join('\r\n')+'\r\n';
   const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
   const a=document.createElement('a');a.href=url;a.download='binocular-rivalry-'+trial.iso.replace(/[.:]/g,'-')+'.csv';a.click();
@@ -218,9 +237,10 @@ $('start').addEventListener('click',async()=>{
           gl.uniform2f(uniforms.projectionXY,p[0],p[5]);
           gl.uniform2f(uniforms.projectionOffset,p[8],p[9]);
           gl.uniform2f(uniforms.targetAngles,targetX,targetY);
-          gl.uniform1f(uniforms.diameter,params.diameter);
-          gl.uniform1f(uniforms.spatialFrequency,params.frequency);
-          gl.uniform1f(uniforms.contrast,params.contrast);
+          const stimulus=params[view.eye];
+          gl.uniform1f(uniforms.diameter,stimulus.diameter);
+          gl.uniform1f(uniforms.spatialFrequency,stimulus.frequency);
+          gl.uniform1f(uniforms.contrast,stimulus.contrast);
           gl.uniform1f(uniforms.eyeSign,eyeOrientation[view.eye]);
           gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         }
