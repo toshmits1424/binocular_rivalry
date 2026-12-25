@@ -111,7 +111,8 @@ void main(){
   float radius=diameter*0.5;
   if(r<radius){
     float theta=eyeSign*PI/4.0;
-    float coord=angle.x*cos(theta)+angle.y*sin(theta);
+    // Vary luminance perpendicular to the stripe's labeled orientation.
+    float coord=-angle.x*sin(theta)+angle.y*cos(theta);
     float lum=0.5 + contrast*0.5*cos(coord*spatialFrequency*2.0*PI);
     color=vec3(lum);
   }
