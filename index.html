@@ -40,6 +40,15 @@ code{background:#2c333f;border-radius:4px;padding:2px 5px}
   </div>
 </div>
 <div class="panel">
+  <div class="control" style="margin-bottom:14px">
+    <label for="mode">VR表示モード</label>
+    <select id="mode">
+      <option value="rivalry">両眼視野闘争</option>
+      <option value="left">左眼のみテスト</option>
+      <option value="right">右眼のみテスト</option>
+    </select>
+    <p class="muted">片眼テストでは選んだ眼にだけ縞を表示し、もう片方は均一なグレーになります。</p>
+  </div>
   <button id="start">VRで実験開始</button><button id="download" class="btn-secondary" disabled>回答CSV</button>
   <div id="status" role="status">Quest 3のBrowserでHTTPSのページを開いてください。</div>
   <p class="muted" style="margin-top:14px">中央の十字を見続ける。<strong>左の縞模様</strong>が優勢なら左コントローラーのトリガー、<strong>右の縞模様</strong>が優勢なら右トリガーを押す。混合状態では押さない。時間終了で自動復帰。システムメニューから途中終了も可能。</p>
@@ -144,10 +153,16 @@ function exportCsv(){
   setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 $('download').addEventListener('click',exportCsv);
+$('mode').addEventListener('change',()=>{
+  $('start').textContent=$('mode').value==='rivalry'?'VRで実験開始':'VRで片眼テスト開始';
+});
 $('start').addEventListener('click',async()=>{
   if(xrSession)return;
   if(!navigator.xr){status('このブラウザはWebXRに対応していません。Quest 3のBrowserでHTTPSから開いてください。');return;}
-  $('start').disabled=true;
+  const mode=$('mode').value;
+  const isTest=mode!=='rivalry';
+  const params=settings();
+  $('start').disabled=$('mode').disabled=true;
   let session=null;
   try{
     // WebXR requestSession requires a user gesture; call it before awaiting anything else.
@@ -161,24 +176,27 @@ $('start').addEventListener('click',async()=>{
     const layer=new XRWebGLLayer(session,gl,{alpha:false,depth:false,stencil:false,antialias:false});
     session.updateRenderState({baseLayer:layer});
     const refSpace=await session.requestReferenceSpace('viewer');
-    records.length=0;
-    trial={params:settings(),iso:new Date().toISOString(),start:null};
-    $('download').disabled=false;
-    session.addEventListener('selectstart',event=>{
-      if(!trial || trial.start===null)return;
-      const hand=event.inputSource.handedness;
-      if(hand!=='left'&&hand!=='right')return;
-      records.push({time:(performance.now()-trial.start)/1000,pattern:hand==='left'?'LEFT_+45':'RIGHT_-45',hand});
-    });
+    const run={params,iso:new Date().toISOString(),start:null};
+    if(!isTest){
+      records.length=0;
+      trial=run;
+      $('download').disabled=false;
+      session.addEventListener('selectstart',event=>{
+        if(run.start===null)return;
+        const hand=event.inputSource.handedness;
+        if(hand!=='left'&&hand!=='right')return;
+        records.push({time:(performance.now()-run.start)/1000,pattern:hand==='left'?'LEFT_+45':'RIGHT_-45',hand});
+      });
+    }
     session.addEventListener('end',()=>{
       xrSession=null;
-      $('start').disabled=false;
-      status('終了。記録 '+records.length+' 件。必要なら「回答CSV」で保存できます。');
+      $('start').disabled=$('mode').disabled=false;
+      status(isTest?'片眼テスト終了。':'終了。記録 '+records.length+' 件。必要なら「回答CSV」で保存できます。');
     });
     function render(time,frame){
       if(!xrSession || frame.session!==xrSession)return;
-      if(trial.start===null)trial.start=time;
-      if(time-trial.start>=trial.params.duration*1000){session.end();return;}
+      if(run.start===null)run.start=time;
+      if(time-run.start>=params.duration*1000){session.end();return;}
       const pose=frame.getViewerPose(refSpace);
       if(pose){
         gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
@@ -188,6 +206,7 @@ $('start').addEventListener('click',async()=>{
           gl.viewport(vp.x,vp.y,vp.width,vp.height);
           gl.scissor(vp.x,vp.y,vp.width,vp.height);
           gl.clearColor(0.5,0.5,0.5,1);gl.clear(gl.COLOR_BUFFER_BIT);
+          if(isTest && view.eye!==mode)continue;
           const p=view.projectionMatrix, pos=view.transform.position;
           // Target point is 2 m directly in front of the viewer's head.
           const targetX=Math.atan2(-pos.x,2+pos.z)*180/Math.PI;
@@ -195,9 +214,9 @@ $('start').addEventListener('click',async()=>{
           gl.uniform2f(uniforms.projectionXY,p[0],p[5]);
           gl.uniform2f(uniforms.projectionOffset,p[8],p[9]);
           gl.uniform2f(uniforms.targetAngles,targetX,targetY);
-          gl.uniform1f(uniforms.diameter,trial.params.diameter);
-          gl.uniform1f(uniforms.spatialFrequency,trial.params.frequency);
-          gl.uniform1f(uniforms.contrast,trial.params.contrast);
+          gl.uniform1f(uniforms.diameter,params.diameter);
+          gl.uniform1f(uniforms.spatialFrequency,params.frequency);
+          gl.uniform1f(uniforms.contrast,params.contrast);
           gl.uniform1f(uniforms.eyeSign,view.eye==='left'?1:-1);
           gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         }
@@ -205,11 +224,11 @@ $('start').addEventListener('click',async()=>{
       }
       session.requestAnimationFrame(render);
     }
-    status('実行中。左右のトリガーで知覚された縞を記録。');
+    status(isTest?(mode==='left'?'左眼':'右眼')+'のみテスト中。':'実行中。左右のトリガーで知覚された縞を記録。');
     session.requestAnimationFrame(render);
   }catch(err){
     if(session){try{await session.end();}catch(_){} }
-    xrSession=null;$('start').disabled=false;
+    xrSession=null;$('start').disabled=$('mode').disabled=false;
     status('開始できませんでした: '+(err&&err.message||String(err))+'\nHTTPS／Quest Browser／VRアクセス権を確認してください。');
   }
 });
