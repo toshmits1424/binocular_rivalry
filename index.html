@@ -218,7 +218,7 @@ $('start').addEventListener('click',async()=>{
           gl.uniform1f(uniforms.diameter,params.diameter);
           gl.uniform1f(uniforms.spatialFrequency,params.frequency);
           gl.uniform1f(uniforms.contrast,params.contrast);
-          gl.uniform1f(uniforms.eyeSign,view.eye==='left'?1:-1);
+          gl.uniform1f(uniforms.eyeSign,view.eye==='left'?-1:1);
           gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         }
         gl.disable(gl.SCISSOR_TEST);
