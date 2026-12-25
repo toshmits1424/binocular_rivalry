@@ -62,6 +62,7 @@ const $ = id => document.getElementById(id);
 const settings = () => ({ diameter: Number($('diameter').value), frequency: Number($('frequency').value), contrast: Number($('contrast').value)/100, duration: Number($('duration').value) });
 const status = message => { $('status').textContent = message; };
 const records = [];
+const eyeOrientation = {left: 1, right: -1};
 let trial = null;
 let xrSession = null;
 for (const key of ['diameter','frequency','contrast','duration']) {
@@ -71,11 +72,12 @@ function drawPreview() {
   const canvas = $('preview'), ctx = canvas.getContext('2d');
   const {diameter,frequency,contrast} = settings();
   ctx.fillStyle='#282e36'; ctx.fillRect(0,0,canvas.width,canvas.height);
-  for(let i=0;i<2;i++) {
+  for(const [i, eye] of ['left','right'].entries()) {
     const cx = 162 + i*316, cy=142, rad=100;
     ctx.fillStyle='#cbd5e1';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText(i===0?'LEFT EYE':'RIGHT EYE',cx,24);
     ctx.save();ctx.beginPath();ctx.arc(cx,cy,rad,0,2*Math.PI);ctx.clip();
-    ctx.translate(cx,cy);ctx.rotate((i===0?-1:1)*Math.PI/4);
+    // Canvas Y increases downward, while WebGL Y increases upward.
+    ctx.translate(cx,cy);ctx.rotate(-eyeOrientation[eye]*Math.PI/4);
     const pixelsPerDegree = rad/(diameter/2);
     const period = Math.max(2,pixelsPerDegree/frequency);
     // Stripe preview: grayscale sinusoid, same perceptual construction as VR shader.
@@ -203,6 +205,7 @@ $('start').addEventListener('click',async()=>{
         gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
         gl.enable(gl.SCISSOR_TEST);
         for(const view of pose.views){
+          if(view.eye!=='left' && view.eye!=='right')continue;
           const vp=layer.getViewport(view);
           gl.viewport(vp.x,vp.y,vp.width,vp.height);
           gl.scissor(vp.x,vp.y,vp.width,vp.height);
@@ -218,7 +221,7 @@ $('start').addEventListener('click',async()=>{
           gl.uniform1f(uniforms.diameter,params.diameter);
           gl.uniform1f(uniforms.spatialFrequency,params.frequency);
           gl.uniform1f(uniforms.contrast,params.contrast);
-          gl.uniform1f(uniforms.eyeSign,view.eye==='left'?-1:1);
+          gl.uniform1f(uniforms.eyeSign,eyeOrientation[view.eye]);
           gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         }
         gl.disable(gl.SCISSOR_TEST);
