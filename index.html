@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest 3 両眼視野闘争デモ</title>
+<style>
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN",Meiryo,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#101318;color:#e7eaf0;line-height:1.6}
+main{max-width:760px;margin:32px auto;padding:0 18px 32px}
+h1{font-size:clamp(23px,4vw,34px);letter-spacing:.01em;margin:0 0 8px}h2{font-size:17px;margin:0 0 14px}
+p{margin:0 0 14px}.muted{color:#aeb9c6;font-size:14px}
+.panel{border:1px solid #343d48;background:#1a2029;border-radius:16px;padding:20px;margin:20px 0}
+.preview{width:100%;display:block;max-width:640px;margin:auto;background:#262c33;border-radius:10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}.control{display:flex;flex-direction:column;gap:4px}
+label{font-size:14px;font-weight:600}input[type=range]{width:100%;accent-color:#b2cdf5}
+button{font-size:16px;font-weight:700;color:#0b1a28;background:#bad8ff;border:0;border-radius:11px;padding:13px 20px;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}.btn-secondary{color:#e7eaf0;background:#343e4b;margin-left:8px}
+#status{min-height:1.5em;margin:10px 0 0;font-size:14px;color:#cbd7e5;white-space:pre-wrap}
+code{background:#2c333f;border-radius:4px;padding:2px 5px}
+@media(max-width:560px){.grid{grid-template-columns:1fr}.panel{padding:16px}}
+</style>
+</head>
+<body>
+<main>
+<h1>両眼視野闘争 — Quest 3</h1>
+<p class="muted">Binocular rivalry · シンプルなWebXR実験デモ · v1.0</p>
+<div class="panel">
+  <h2>左右の眼に異なる縞模様を提示</h2>
+  <canvas id="preview" class="preview" width="640" height="280" aria-label="左眼と右眼に提示する別々の縞模様のプレビュー"></canvas>
+  <p class="muted" style="text-align:center;margin-top:10px">左眼：＋45° ／ 右眼：−45°　※上は2画像のプレビューで、VR表示ではありません。</p>
+</div>
+<div class="panel">
+  <h2>刺激パラメータ</h2>
+  <div class="grid">
+    <div class="control"><label for="diameter">円形刺激の直径：<output id="diameterVal">8</output>°</label><input id="diameter" type="range" min="3" max="16" step="1" value="8"></div>
+    <div class="control"><label for="frequency">空間周波数：<output id="frequencyVal">2</output> cycles/degree</label><input id="frequency" type="range" min="0.5" max="5" step="0.5" value="2"></div>
+    <div class="control"><label for="contrast">Michelsonコントラスト：<output id="contrastVal">80</output>%</label><input id="contrast" type="range" min="20" max="100" step="10" value="80"></div>
+    <div class="control"><label for="duration">試行時間：<output id="durationVal">60</output> 秒</label><input id="duration" type="range" min="15" max="180" step="15" value="60"></div>
+  </div>
+</div>
+<div class="panel">
+  <button id="start">VRで実験開始</button><button id="download" class="btn-secondary" disabled>回答CSV</button>
+  <div id="status" role="status">Quest 3のBrowserでHTTPSのページを開いてください。</div>
+  <p class="muted" style="margin-top:14px">中央の十字を見続ける。<strong>左の縞模様</strong>が優勢なら左コントローラーのトリガー、<strong>右の縞模様</strong>が優勢なら右トリガーを押す。混合状態では押さない。時間終了で自動復帰。システムメニューから途中終了も可能。</p>
+</div>
+<p class="muted">研究計測用の校正済み刺激ではありません。機器固有の光学歪み、左右輝度差、表示遅延は未校正です。眼精疲労や不快感があれば中止してください。ブラウザ版のためQuest本体へのAPKインストールは不要です。</p>
+</main>
+<canvas id="xr-canvas" style="display:none"></canvas>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const settings = () => ({ diameter: Number($('diameter').value), frequency: Number($('frequency').value), contrast: Number($('contrast').value)/100, duration: Number($('duration').value) });
+const status = message => { $('status').textContent = message; };
+const records = [];
+let trial = null;
+let xrSession = null;
+for (const key of ['diameter','frequency','contrast','duration']) {
+  $(key).addEventListener('input', () => { $(key+'Val').textContent = $(key).value; drawPreview(); });
+}
+function drawPreview() {
+  const canvas = $('preview'), ctx = canvas.getContext('2d');
+  const {diameter,frequency,contrast} = settings();
+  ctx.fillStyle='#282e36'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  for(let i=0;i<2;i++) {
+    const cx = 162 + i*316, cy=142, rad=100;
+    ctx.fillStyle='#cbd5e1';ctx.font='16px sans-serif';ctx.textAlign='center';ctx.fillText(i===0?'LEFT EYE':'RIGHT EYE',cx,24);
+    ctx.save();ctx.beginPath();ctx.arc(cx,cy,rad,0,2*Math.PI);ctx.clip();
+    ctx.translate(cx,cy);ctx.rotate((i===0?-1:1)*Math.PI/4);
+    const pixelsPerDegree = rad/(diameter/2);
+    const period = Math.max(2,pixelsPerDegree/frequency);
+    // Stripe preview: grayscale sinusoid, same perceptual construction as VR shader.
+    const strip = document.createElement('canvas');strip.width=1;strip.height=512;
+    const sctx=strip.getContext('2d');const dat=sctx.createImageData(1,512);
+    for(let y=0;y<512;y++){
+      const val=Math.round(127.5*(1+contrast*Math.cos(2*Math.PI*(y-256)/period)));
+      dat.data[y*4]=val;dat.data[y*4+1]=val;dat.data[y*4+2]=val;dat.data[y*4+3]=255;
+    }
+    sctx.putImageData(dat,0,0);ctx.imageSmoothingEnabled=false;ctx.drawImage(strip,-rad*1.6,-256,rad*3.2,512);
+    ctx.restore();ctx.lineWidth=3;ctx.strokeStyle='#141920';ctx.beginPath();ctx.arc(cx,cy,rad,0,2*Math.PI);ctx.stroke();
+    ctx.strokeStyle='#141920';ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(cx-7,cy);ctx.lineTo(cx+7,cy);ctx.moveTo(cx,cy-7);ctx.lineTo(cx,cy+7);ctx.stroke();
+  }
+}
+// A full-screen fragment shader evaluates visual angles separately for the two eyes.
+const vsSource = `attribute vec2 position;
+varying vec2 clipPos;
+void main(){clipPos=position;gl_Position=vec4(position,0.,1.);}`;
+const fsSource = `precision highp float;
+varying vec2 clipPos;
+uniform vec2 projectionXY;
+uniform vec2 projectionOffset;
+uniform vec2 targetAngles;
+uniform float diameter;
+uniform float spatialFrequency;
+uniform float contrast;
+uniform float eyeSign;
+const float PI=3.141592653589793;
+void main(){
+  vec2 angle=degrees(atan((clipPos+projectionOffset)/projectionXY))-targetAngles;
+  float r=length(angle);
+  vec3 color=vec3(0.50);
+  float radius=diameter*0.5;
+  if(r<radius){
+    float theta=eyeSign*PI/4.0;
+    float coord=angle.x*cos(theta)+angle.y*sin(theta);
+    float lum=0.5 + contrast*0.5*cos(coord*spatialFrequency*2.0*PI);
+    color=vec3(lum);
+  }
+  // A shared ring and central fixation cross support binocular alignment.
+  if(abs(r-radius)<0.065) color=vec3(0.10);
+  if ((abs(angle.x)<0.070 && abs(angle.y)<0.32) ||
+      (abs(angle.y)<0.070 && abs(angle.x)<0.32)) color=vec3(0.08);
+  gl_FragColor=vec4(color,1.0);
+}`;
+function compile(gl,type,source){
+  const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
+  if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+  return shader;
+}
+function setupGL(gl){
+  const prog=gl.createProgram();
+  gl.attachShader(prog,compile(gl,gl.VERTEX_SHADER,vsSource));
+  gl.attachShader(prog,compile(gl,gl.FRAGMENT_SHADER,fsSource));
+  gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+  const attrib=gl.getAttribLocation(prog,'position');gl.enableVertexAttribArray(attrib);
+  gl.vertexAttribPointer(attrib,2,gl.FLOAT,false,0,0);
+  const uniforms={};for(const name of ['projectionXY','projectionOffset','targetAngles','diameter','spatialFrequency','contrast','eyeSign'])uniforms[name]=gl.getUniformLocation(prog,name);
+  gl.disable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);
+  return uniforms;
+}
+function csvEscape(value){return '"'+String(value).replace(/"/g,'""')+'"';}
+function exportCsv(){
+  if(!trial)return;
+  const header=['time_s','dominant_pattern','controller','diameter_deg','frequency_cpd','contrast','duration_s','trial_started_utc'];
+  const rows=[header.join(',')];
+  for(const r of records)rows.push([r.time.toFixed(3),r.pattern,r.hand,trial.params.diameter,trial.params.frequency,trial.params.contrast,trial.params.duration,trial.iso].map(csvEscape).join(','));
+  const csv='\ufeff'+rows.join('\r\n')+'\r\n';
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download='binocular-rivalry-'+trial.iso.replace(/[.:]/g,'-')+'.csv';a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+$('download').addEventListener('click',exportCsv);
+$('start').addEventListener('click',async()=>{
+  if(xrSession)return;
+  if(!navigator.xr){status('このブラウザはWebXRに対応していません。Quest 3のBrowserでHTTPSから開いてください。');return;}
+  $('start').disabled=true;
+  let session=null;
+  try{
+    // WebXR requestSession requires a user gesture; call it before awaiting anything else.
+    session=await navigator.xr.requestSession('immersive-vr');
+    xrSession=session;
+    const canvas=$('xr-canvas');
+    const gl=canvas.getContext('webgl',{xrCompatible:true,alpha:false,antialias:false});
+    if(!gl)throw new Error('WebGLの初期化に失敗しました');
+    if(gl.makeXRCompatible)await gl.makeXRCompatible();
+    const uniforms=setupGL(gl);
+    const layer=new XRWebGLLayer(session,gl,{alpha:false,depth:false,stencil:false,antialias:false});
+    session.updateRenderState({baseLayer:layer});
+    const refSpace=await session.requestReferenceSpace('viewer');
+    records.length=0;
+    trial={params:settings(),iso:new Date().toISOString(),start:null};
+    $('download').disabled=false;
+    session.addEventListener('selectstart',event=>{
+      if(!trial || trial.start===null)return;
+      const hand=event.inputSource.handedness;
+      if(hand!=='left'&&hand!=='right')return;
+      records.push({time:(performance.now()-trial.start)/1000,pattern:hand==='left'?'LEFT_+45':'RIGHT_-45',hand});
+    });
+    session.addEventListener('end',()=>{
+      xrSession=null;
+      $('start').disabled=false;
+      status('終了。記録 '+records.length+' 件。必要なら「回答CSV」で保存できます。');
+    });
+    function render(time,frame){
+      if(!xrSession || frame.session!==xrSession)return;
+      if(trial.start===null)trial.start=time;
+      if(time-trial.start>=trial.params.duration*1000){session.end();return;}
+      const pose=frame.getViewerPose(refSpace);
+      if(pose){
+        gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);
+        gl.enable(gl.SCISSOR_TEST);
+        for(const view of pose.views){
+          const vp=layer.getViewport(view);
+          gl.viewport(vp.x,vp.y,vp.width,vp.height);
+          gl.scissor(vp.x,vp.y,vp.width,vp.height);
+          gl.clearColor(0.5,0.5,0.5,1);gl.clear(gl.COLOR_BUFFER_BIT);
+          const p=view.projectionMatrix, pos=view.transform.position;
+          // Target point is 2 m directly in front of the viewer's head.
+          const targetX=Math.atan2(-pos.x,2+pos.z)*180/Math.PI;
+          const targetY=Math.atan2(-pos.y,2+pos.z)*180/Math.PI;
+          gl.uniform2f(uniforms.projectionXY,p[0],p[5]);
+          gl.uniform2f(uniforms.projectionOffset,p[8],p[9]);
+          gl.uniform2f(uniforms.targetAngles,targetX,targetY);
+          gl.uniform1f(uniforms.diameter,trial.params.diameter);
+          gl.uniform1f(uniforms.spatialFrequency,trial.params.frequency);
+          gl.uniform1f(uniforms.contrast,trial.params.contrast);
+          gl.uniform1f(uniforms.eyeSign,view.eye==='left'?1:-1);
+          gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        }
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      session.requestAnimationFrame(render);
+    }
+    status('実行中。左右のトリガーで知覚された縞を記録。');
+    session.requestAnimationFrame(render);
+  }catch(err){
+    if(session){try{await session.end();}catch(_){} }
+    xrSession=null;$('start').disabled=false;
+    status('開始できませんでした: '+(err&&err.message||String(err))+'\nHTTPS／Quest Browser／VRアクセス権を確認してください。');
+  }
+});
+drawPreview();
+</script>
+</body>
+</html>
